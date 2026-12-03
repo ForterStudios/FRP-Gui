@@ -1,89 +1,100 @@
-<img width="15%" height="15%" alt="icon-hi-res" src="https://github.com/user-attachments/assets/38d2c412-5595-44da-ae7f-55419df9d6de" />
-<br>
-
 # FRP-Gui
 
-A lightweight Python GUI for managing FRP (Fast Reverse Proxy) clients and proxies.
+A lightweight Python GUI for managing [FRP](https://github.com/fatedier/frp) (Fast Reverse Proxy) clients and proxies.
 
-This app provides an easy way to create, edit, and remove FRP tunnel definitions without manually editing TOML files. It also supports running `frpc`, viewing live logs, and optional Windows startup and system tray support.
+Create, edit, duplicate and remove FRP tunnel definitions without hand-editing TOML, run `frpc` with live logs and status monitoring, and keep your own TOML sections and comments intact.
+
+**Version 1.4**
 
 ## Features
 
-* Add, remove, and manage FRP proxy definitions from a graphical interface.
-* Automatically reads and updates `frpc.toml` proxy configuration.
-* Start and stop the `frpc` client from the app.
-* Live log output is shown in the GUI.
-* Detects and saves the path to the `frpc` executable and config file.
-* Fetches the latest FRP release version from GitHub.
-* Optional Windows startup support when using the executable.
-* Optional system tray support via `pystray` and `Pillow`.
-
-## Screenshots
-
-<p align="center">
-<img width="40%" alt="appwindow" src="https://github.com/user-attachments/assets/566bce8c-472c-4b79-af67-6805bf81e061" />
-<img width="40%" alt="image" src="https://github.com/user-attachments/assets/3687166a-1cef-41fd-a2f8-f00d2b839561" />
-</p>
+* Proxy manager: add, edit, duplicate and delete TCP/UDP/HTTP/etc. tunnels.
+* Filtering and sorting never modifies hidden proxies — the list is a view over the parsed config, not the data source.
+* Configuration is edited **in place** with `tomlkit`: unknown sections (`auth`, `webServer`, `transport`, `log`, …), nested tables and comments are preserved.
+* Every save is atomic (temp file + `os.replace`) and creates a timestamped backup.
+* Unique IDs per proxy, so proxies with the same name can be edited or removed independently.
+* Start / stop / restart `frpc` with crash detection, exit codes, uptime and a status line.
+* Live log view (main-thread safe) plus a rotating log file on disk.
+* Automatic detection of `frpc`/`frpc.exe` and `frpc.toml`.
+* Settings tab with **General, Paths, Appearance, Startup, Advanced** sections.
+* IPv4, IPv6 (`[fd00::1]:7000`) and port validation everywhere.
+* Optional tray icon (`pystray` + `Pillow`), optional Windows autostart that works for both script and packaged runs.
+* Settings are stored per user in `%APPDATA%\FRP-Gui\settings.json`, independent of the working directory.
 
 ## Requirements
 
-* Python 3.x
-* `tkinter` (usually included with Python)
-* `frpc` executable
-* `frpc` TOML config file
+* Python 3.9+ with `tkinter`
+* `tomlkit` (required)
+* `pystray` + `Pillow` (optional, tray only)
 
-Optional dependencies for enhanced features:
-
-* `pystray` — system tray icon support
-* `Pillow` — image support for the tray icon
-
-## Installation
-
-1. Clone or download this repository.
-2. Install the optional Python dependencies if you want tray support:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-If you only want the GUI and already have `tkinter`, you can run the script without installing additional packages.
+```bash
+pip install -r requirements.txt
+```
 
 ## Usage
 
-1. Place `FRPGui.py` in a folder.
-2. Ensure you have an `frpc` executable and a valid `frpc.toml` configuration file.
-3. Run the GUI:
-   ```bash
-   python FRPGui.py
-   ```
-4. Use the GUI to:
-   * Browse for your `frpc` executable.
-   * Browse for or set your TOML config file path.
-   * Add new proxy entries.
-   * Delete existing proxy entries.
-   * Start and stop the `frpc` client.
+1. Install the dependencies.
+2. Put `frpc`/`frpc.exe` and your `frpc.toml` anywhere; the app can auto-detect them.
+3. Run:
 
-## Configuration
+```bash
+python FRPGui.py
+```
 
-The app stores settings in `frp_gui_config.json` in the same folder as `FRPGui.py`.
+Options: `--startup` (login launch, starts minimized), `--minimized`, `--config <path>`, `--version`.
 
-Default settings include:
+### Settings tab
 
-* `frpc.exe` or `./frpc`
-* `frpc.toml`
-* `127.0.0.1:7000`
+| Section | What it controls |
+|---------|------------------|
+| General | delete confirmation, update check, GIF, tray behaviour, data folder |
+| Paths | frpc executable, TOML path, server `host:port`, auto-detection |
+| Appearance | system/light/dark theme, font size, log buffer size |
+| Startup | Windows Run key, autostart frpc, registry status |
+| Advanced | working directory, extra frpc args, log level, pre-start validation, backup retention |
 
-## Notes
+### Where files live
 
-* The application rewrites the `frpc` config file when proxies are added or removed.
-* The app detects `serverAddr` and `serverPort` values from the existing TOML file.
-* If tray support is not installed, the app still works as a normal Tkinter window.
-* Windows autostart is only available when running the packaged executable or on Windows with the appropriate registry permissions.
+| Item | Location |
+|------|----------|
+| Settings | `%APPDATA%\FRP-Gui\settings.json` |
+| App log | `%APPDATA%\FRP-Gui\logs\frp-gui.log` |
+| frpc log | `%APPDATA%\FRP-Gui\logs\frpc.log` |
+| Config backups | `%APPDATA%\FRP-Gui\backups\` |
 
-## Project Files
+Override with `FRP_GUI_DATA_DIR`; create `portable.txt` next to the app for portable mode.
+Settings from 1.3 (`frp_gui_config.json`) are imported automatically on first start and left in place.
 
-* `FRPGui.py` — main application script
-* `requirements.txt` — optional dependencies for tray support
+## Project layout
+
+```
+FRPGui.py            compatibility entry point
+frp_gui/__main__.py  CLI/bootstrap
+frp_gui/core/        config, settings, validation, processes, discovery, autostart
+frp_gui/ui/          Tkinter widgets, dispatcher, tray, theme
+frp_gui/utils/       paths, atomic IO, networking
+tests/               pytest suite
+docs/AUDIT_1.3.md    audit, plan and risk register
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+UI and process integration tests need a desktop session; they skip automatically on headless hosts.
+
+## Building an executable
+
+```bash
+pip install pyinstaller
+pyinstaller FRPGui.spec --noconfirm
+```
+
+The exe writes user data to `%APPDATA%\FRP-Gui`, so it works from a read-only folder.
 
 ## License
 
-This project is shared as-is. Feel free to modify it for your own FRP setup.
+Shared as-is. Feel free to modify it for your own FRP setup.

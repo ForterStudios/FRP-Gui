@@ -1,0 +1,10 @@
+.manual-data/
+.pytest-data/
+__pycache__/
+*.pyc
+*.pyo
+/.venv/
+build/
+dist/
+*.tmp
+.pytest_cache/
