@@ -292,11 +292,22 @@ class FrpcManager:
             # The parent is already gone; nothing left to clean up.
             pass
 
+    def wait_stopped(self, timeout: float = 15.0, interval: float = 0.05) -> bool:
+        """Block until no frpc process is tracked. For worker threads only."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self.is_running():
+                return True
+            time.sleep(interval)
+        return not self.is_running()
+
     def shutdown(self) -> None:
         try:
             self.stop(timeout=3.0)
         except Exception as exc:  # shutdown must never raise
-            self.events.put(ProcessEvent(kind="log", run_id=self._run_id, text=f"[gui] shutdown error: {exc}\n"))
+            self.events.put(
+                ProcessEvent(kind="log", run_id=self._run_id, text=f"[gui] shutdown error: {exc}\n")
+            )
 
 
 def _split_args(value: str) -> list[str]:

@@ -83,6 +83,23 @@ def backups_dir() -> Path:
     return path
 
 
+def bin_dir() -> Path:
+    """Where downloaded frpc binaries are kept.
+
+    Always under the persistent data root, which already resolves to the app
+    folder in portable mode. Keeping binaries out of the (possibly read-only)
+    install directory also avoids needing admin rights to update them.
+    """
+    path = ensure_data_dir() / "bin"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def bin_binary_path(name: str | None = None) -> Path:
+    binary = name or ("frpc.exe" if os.name == "nt" else "frpc")
+    return bin_dir() / binary
+
+
 def default_settings_path() -> Path:
     return ensure_data_dir() / "settings.json"
 

@@ -18,7 +18,7 @@ from ..core.logging_setup import FrpcLogWriter, setup_logging
 from ..core.models import ProcessEvent, ProxyInput, ProxyRecord
 from ..core.process import FrpcManager, ProcessError
 from ..core.settings import Settings
-from ..core.updates import fetch_latest
+from ..core.updates import detect_local_version, fetch_latest
 from ..core.validation import validate_config_file
 from ..utils import paths
 from ..utils.net import AddressError, format_host_port, parse_host_port
@@ -27,6 +27,7 @@ from .dispatcher import UiDispatcher
 from .gifplayer import GifPlayer, fetch_bytes
 from .theme import ThemeManager
 from .tray import TrayIcon
+from .updater_dialog import FrpcUpdaterDialog
 
 GIF_URL = "https://media.tenor.com/GQAsycjoZG8AAAAj/scuba-scuba-cat.gif"
 STATUS_POLL_MS = 500
@@ -334,6 +335,22 @@ class FrpGuiApp:
         ttk.Label(paths_tab, text="frpc executable:").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(paths_tab, textvariable=self.exe_v).grid(row=0, column=1, sticky="ew", padx=6)
         ttk.Button(paths_tab, text="Browse", command=self.browse_exe).grid(row=0, column=2)
+
+        download_bar = ttk.Frame(paths_tab)
+        download_bar.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.download_btn = ttk.Button(
+            download_bar, text="Download / Update frpc", command=self.open_frpc_updater
+        )
+        self.download_btn.pack(side="left")
+        self.download_status_v = tk.StringVar(value="")
+        ttk.Label(
+            download_bar, textvariable=self.download_status_v, style="Muted.TLabel"
+        ).pack(side="left", padx=10)
+        self.download_progress = ttk.Progressbar(
+            paths_tab, orient="horizontal", mode="determinate", maximum=100.0, length=420
+        )
+        self.download_progress.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+
         ttk.Label(paths_tab, text="Config file:").grid(row=1, column=0, sticky="w", pady=4)
         ttk.Entry(paths_tab, textvariable=self.filepath_v).grid(row=1, column=1, sticky="ew", padx=6)
         ttk.Button(paths_tab, text="Browse", command=self.browse_toml).grid(row=1, column=2)
@@ -791,6 +808,36 @@ class FrpGuiApp:
             self.exe_v.set(chosen)
             self.settings.set("exe_path", chosen)
             self._save_settings_quietly()
+
+    def open_frpc_updater(self) -> None:
+        """Open the download/update dialog from Settings -> Paths."""
+        dialog = FrpcUpdaterDialog(
+            self.root,
+            self.dispatcher,
+            current_version=self._detect_frpc_version(),
+            target_path=paths.bin_binary_path(),
+            frpc_running=self.manager.is_running(),
+            stop_frpc=self.stop_frpc,
+            wait_for_stop=lambda: self.manager.wait_stopped(timeout=15.0),
+            on_installed=self._on_frpc_installed,
+        )
+        dialog.grab_set()
+
+    def _detect_frpc_version(self) -> str | None:
+        exe = self.exe_v.get().strip()
+        if not exe or not Path(exe).is_file():
+            return None
+        return detect_local_version(exe)
+
+    def _on_frpc_installed(self, result, version: str) -> None:
+        """Adopt the freshly downloaded binary (main thread)."""
+        self.exe_v.set(str(result.path))
+        self.settings.set("exe_path", str(result.path))
+        self._save_settings_quietly()
+        self.download_status_v.set(f"frpc v{version} ready: {result.path.name}")
+        self.download_progress["value"] = 100.0
+        self._set_hint(f"frpc v{version} installed to {result.path} and selected as the executable.")
+        self.log.info("frpc %s installed at %s", version, result.path)
 
     def browse_working_dir(self) -> None:
         chosen = filedialog.askdirectory(parent=self.root, title="Select working directory")

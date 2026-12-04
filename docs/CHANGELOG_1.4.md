@@ -1,4 +1,40 @@
-# FRP-Gui 1.4 — release notes
+# FRP-Gui release notes
+
+## [1.4.1] — frpc downloader
+
+### Added
+
+* **One-click `frpc` download and update** from **Settings → Paths**
+  (`frp_gui/core/updates.py`, `frp_gui/ui/updater_dialog.py`):
+  * resolves the latest `fatedier/frp` GitHub release;
+  * picks the correct asset for OS/CPU (`windows|linux|darwin` ×
+    `amd64|arm64|386|arm`), including fallbacks;
+  * streams the download with live progress on a worker thread;
+  * verifies the published SHA-256 (asset `digest`, or the release checksum file);
+  * extracts only `frpc.exe`/`frpc` into `%APPDATA%\FRP-Gui\bin\` (or
+    `<app>/data/bin` in portable mode), sets `chmod +x` on Unix, selects the path
+    in Settings and saves it;
+  * offers to stop a running `frpc` before replacing the binary and keeps
+    `frpc.exe.previous` as a rollback;
+  * rejects Zip Slip / absolute paths / symlinks and never extracts the whole
+    archive.
+* `FrpcManager.wait_stopped()` so binary replacement waits for a real process exit.
+* `tests/test_updates.py` (41 tests): platform/asset selection, Zip Slip,
+  traversal, symlinks, truncated downloads, checksum mismatch, mocked end-to-end
+  install, locked-file handling.
+* `tests/test_updater_ui.py`: dialog wiring, main-thread progress, auto-adoption
+  of the installed path. `tests/test_updates_live.py` is an opt-in live test.
+
+---
+
+## [1.4] — initial 1.4 release
+
+### Added
+
+* **Auto-detection** of `frpc`/`frpc.exe` (including `PATH`) and TOML configs,
+  bounded by depth/entry/time budget and run off the UI thread.
+* **Settings tab** with General, Paths, Appearance, Startup and Advanced
+  sections.
 
 ## Fixed
 

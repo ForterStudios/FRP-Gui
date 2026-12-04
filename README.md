@@ -48,16 +48,30 @@ Options: `--startup` (login launch, starts minimized), `--minimized`, `--config 
 | Section | What it controls |
 |---------|------------------|
 | General | delete confirmation, update check, GIF, tray behaviour, data folder |
-| Paths | frpc executable, TOML path, server `host:port`, auto-detection |
+| Paths | frpc executable, TOML path, server `host:port`, auto-detection, **Download / Update frpc** |
 | Appearance | system/light/dark theme, font size, log buffer size |
 | Startup | Windows Run key, autostart frpc, registry status |
 | Advanced | working directory, extra frpc args, log level, pre-start validation, backup retention |
+
+### Downloading and updating frpc
+
+**Settings → Paths → Download / Update frpc** fetches the latest release from
+`fatedier/frp`, picks the archive for your OS and CPU (`windows_amd64`,
+`linux_arm64`, `darwin_arm64`, …), verifies its SHA-256 and installs only
+`frpc.exe`/`frpc` into the data folder's `bin/` directory. The path is selected
+automatically and saved. If `frpc` is running you are offered to stop it before
+the binary is replaced; the previous binary is kept as `frpc.exe.previous`.
+
+Download and extraction run on a worker thread, all UI updates go through the
+main-thread dispatcher, and archive entries are validated against Zip Slip,
+absolute paths and symlinks.
 
 ### Where files live
 
 | Item | Location |
 |------|----------|
 | Settings | `%APPDATA%\FRP-Gui\settings.json` |
+| frpc binary (downloaded) | `%APPDATA%\FRP-Gui\bin\` |
 | App log | `%APPDATA%\FRP-Gui\logs\frp-gui.log` |
 | frpc log | `%APPDATA%\FRP-Gui\logs\frpc.log` |
 | Config backups | `%APPDATA%\FRP-Gui\backups\` |
