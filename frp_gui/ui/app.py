@@ -13,7 +13,12 @@ from typing import Any
 
 from .. import APP_TITLE, VERSION
 from ..core import autostart, discovery
-from ..core.config import ConfigError, FrpcConfig, ProxyNotFoundError
+from ..core.config import (
+    ConfigError,
+    ConfigRepairedInMemoryError,
+    FrpcConfig,
+    ProxyNotFoundError,
+)
 from ..core.logging_setup import FrpcLogWriter, setup_logging
 from ..core.models import ProcessEvent, ProxyInput, ProxyRecord
 from ..core.process import FrpcManager, ProcessError
@@ -518,6 +523,9 @@ class FrpGuiApp:
         try:
             self.config.load()
             self.records = {record.uid: record for record in self.config.proxies()}
+        except ConfigRepairedInMemoryError as exc:
+            self._handle_recoverable_config(exc, defer=initial)
+            return
         except ConfigError as exc:
             self.records = {}
             self.log.error("Config load failed: %s", exc)
@@ -539,6 +547,79 @@ class FrpGuiApp:
                 finally:
                     self._syncing_settings = False
         self.refresh_tree()
+
+    def _handle_recoverable_config(
+        self, exc: ConfigRepairedInMemoryError, *, defer: bool = False
+    ) -> None:
+        """Offer to fix glued table headers written by FRP-Gui 1.3.
+
+        The repaired document is already in memory, so the proxy list is usable
+        immediately. The modal question is deferred when this runs during
+        construction, because a dialog opened before the event loop starts would
+        block startup.
+        """
+        self.records = {record.uid: record for record in self.config.proxies()}
+        path = self.config.path
+        self.log.warning("Recoverable config damage in %s: %s", path, exc.info.summary)
+        self.status_detail_v.set("Configuration needs repair")
+        self._set_hint(
+            f"Configuration needs repair ({exc.info.summary}); refresh or restart to repair.",
+            error=True,
+        )
+        self._apply_loaded_config_to_ui()
+        if defer:
+            self._schedule(400, lambda: self._prompt_config_repair(exc.info, path))
+            return
+        self._prompt_config_repair(exc.info, path)
+
+    def _prompt_config_repair(self, info, path: Path) -> None:
+        answer = messagebox.askyesno(
+            "Repair configuration",
+            f"{path.name} was damaged by an older FRP-Gui version:\n\n"
+            f"    {info.summary}\n\n"
+            "The last line of a proxy was glued to the next [[proxies]] header, "
+            "which makes the file invalid TOML.\n\n"
+            "Repair it now? A copy of the damaged file is kept as "
+            f"{path.name}.corrupt and a timestamped backup is created.\n\n"
+            "Choosing No keeps the file untouched; some proxies may not be editable.",
+            parent=self.root,
+        )
+        if answer:
+            try:
+                self.config.apply_repair(backups_dir=paths.backups_dir())
+            except (ConfigError, OSError) as repair_error:
+                self.log.error("Config repair failed: %s", repair_error)
+                self._set_hint(f"Repair failed: {repair_error}", error=True)
+                messagebox.showerror(
+                    "Repair configuration", str(repair_error), parent=self.root
+                )
+            else:
+                self.log.info("Configuration %s repaired", path)
+                self._set_hint(f"Configuration repaired ({info.summary}).")
+                self.status_detail_v.set("")
+        else:
+            self._set_hint(
+                f"Configuration left unchanged ({info.summary}); proxies are shown from memory.",
+                error=True,
+            )
+
+    def _apply_loaded_config_to_ui(self, *, path: str | None = None) -> None:
+        self.refresh_tree()
+        count = len(self.records)
+        self._set_hint(
+            f"{count} proxies loaded from {path or self.settings.get_str('toml_path')}. "
+            "Hidden proxies are kept when filtering."
+        )
+        if self.config.has_server():
+            host = self.config.server_addr or ""
+            port = self.config.server_port or 7000
+            formatted = format_host_port(host, port)
+            self._syncing_settings = True
+            try:
+                self.server_v.set(formatted)
+                self.settings.set("server_addr", formatted)
+            finally:
+                self._syncing_settings = False
 
     def refresh_tree(self, *_args) -> None:
         if not hasattr(self, "tree"):

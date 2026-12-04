@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -24,6 +25,14 @@ from ..utils.atomic import atomic_write_text
 from ..utils.net import AddressError, validate_port
 from .models import ProxyInput, ProxyRecord
 
+# FRP-Gui <= 1.3 appended a section header without a preceding newline when the
+# file did not end with one, producing text such as ``remotePort = 48010[[proxies]]``
+# or ``"value"[section]``. That is not valid TOML, so old files fail to load.
+_GLUED_HEADER_RE = re.compile(
+    r"""([^\s\[])(\[\[?[A-Za-z0-9_.\"'\-]+\]?\])(?=\s|$)""",
+    re.MULTILINE,
+)
+
 
 class ConfigError(Exception):
     """Configuration could not be read, parsed or written."""
@@ -33,10 +42,103 @@ class ProxyNotFoundError(ConfigError):
     """The requested proxy uid no longer exists."""
 
 
+class ConfigRepairedInMemoryError(ConfigError):
+    """The file is corrupt but recoverable; a repaired copy is offered.
+
+    Raised instead of a plain :class:`ConfigError` when glued table headers were
+    detected and the repaired text parses cleanly. The caller decides whether
+    to persist the repair via :meth:`FrpcConfig.apply_repair`.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        original_error: object,
+        info: "RepairInfo",
+    ):
+        super().__init__(f"Invalid TOML in {path}: {original_error}")
+        self.path = Path(path)
+        self.original_error = original_error
+        self.info = info
+
+    @property
+    def count(self) -> int:
+        return self.info.count
+
+    @property
+    def lines(self) -> tuple[int, ...]:
+        return self.info.lines
+
+
+@dataclass(frozen=True)
+class RepairInfo:
+    """Result of repairing glued table headers in an unparseable file."""
+
+    text: str
+    count: int
+    lines: tuple[int, ...] = ()
+
+    @property
+    def summary(self) -> str:
+        plural = "header" if self.count == 1 else "headers"
+        where = ", ".join(str(n) for n in self.lines[:8])
+        if len(self.lines) > 8:
+            where += ", ..."
+        return f"{self.count} glued table {plural} on line(s) {where}"
+
+
+def repair_glued_headers(text: str) -> RepairInfo:
+    """Insert a blank line before table headers glued to a previous token.
+
+    Only used for files that already fail to parse; the result is re-validated
+    by the caller before it is ever written to disk.
+    """
+    lines = text.splitlines()
+    repaired: list[str] = []
+    hits: list[int] = []
+    count = 0
+    for number, line in enumerate(lines, start=1):
+        # A header inside a comment is text, not a section. Rewriting it would
+        # turn e.g. "# see [[proxies]]" into a real table.
+        if line.lstrip().startswith("#"):
+            repaired.append(line)
+            continue
+
+        def _split(match: re.Match[str]) -> str:
+            return f"{match.group(1)}\n\n{match.group(2)}"
+
+        new_line, replaced = _GLUED_HEADER_RE.subn(_split, line)
+        if replaced:
+            count += replaced
+            hits.append(number)
+        repaired.append(new_line)
+    if not count:
+        return RepairInfo(text=text, count=0, lines=())
+    result = "\n".join(repaired)
+    if not result.endswith("\n"):
+        result += "\n"
+    return RepairInfo(text=result, count=count, lines=tuple(hits))
+
+
+def normalize_toml_text(text: str) -> str:
+    """Guarantee a trailing newline so a later append cannot glue to the last line."""
+    if not text:
+        return text
+    if not text.endswith("\n"):
+        return text + "\n"
+    return text
+
+
 @dataclass
 class ConfigSnapshot:
     mtime: float
     size: int
+
+
+@dataclass
+class _PendingRepair:
+    info: RepairInfo
+    original_error: str = ""
 
 
 def _uid_for(index: int, table: Table) -> str:
@@ -70,6 +172,7 @@ class FrpcConfig:
         self._snapshot: ConfigSnapshot | None = None
         self.dirty = False
         self.last_backup: Path | None = None
+        self.pending_repair: RepairInfo | None = None
 
     # ------------------------------------------------------------------ load
     @property
@@ -79,8 +182,20 @@ class FrpcConfig:
     def exists(self) -> bool:
         return self.path.is_file()
 
-    def load(self) -> None:
-        """Parse the file. A missing file yields an empty document."""
+    def _parse(self, text: str) -> tomlkit.TOMLDocument:
+        doc = tomlkit.parse(text)
+        if not isinstance(doc, tomlkit.TOMLDocument):
+            raise ConfigError(f"Unexpected document type in {self.path}")
+        return doc
+
+    def load(self, *, allow_repair: bool = True) -> None:
+        """Parse the file. A missing file yields an empty document.
+
+        If parsing fails because FRP-Gui 1.3 glued a table header to the previous
+        value, the damage is repaired in memory and
+        :class:`ConfigRepairedInMemoryError` is raised so the caller can offer to
+        save the fix. Nothing is written until :meth:`apply_repair` is called.
+        """
         if not self.exists():
             self._doc = tomlkit.document()
             self._snapshot = None
@@ -93,15 +208,67 @@ class FrpcConfig:
         except UnicodeDecodeError as exc:
             raise ConfigError(f"{self.path} is not valid UTF-8: {exc}") from exc
         try:
-            doc = tomlkit.parse(raw)
+            # Parse a newline-terminated copy: tomlkit preserves "no trailing
+            # newline" and then appends a section header directly onto the last
+            # value, which is exactly how 1.3 corrupted files.
+            raw = normalize_toml_text(raw)
+            doc = self._parse(raw)
         except Exception as exc:  # tomlkit raises several parse error types
+            if allow_repair:
+                repaired = self._attempt_repair(raw, exc)
+                if repaired is not None:
+                    raise repaired from exc
             raise ConfigError(f"Invalid TOML in {self.path}: {exc}") from exc
-        if not isinstance(doc, tomlkit.TOMLDocument):
-            raise ConfigError(f"Unexpected document type in {self.path}")
         self._doc = doc
         stat = self.path.stat()
         self._snapshot = ConfigSnapshot(stat.st_mtime, stat.st_size)
         self.dirty = False
+        self.pending_repair = None
+
+    def _attempt_repair(self, raw: str, error: Exception) -> ConfigRepairedInMemoryError | None:
+        """Build and validate a repaired document, or return None."""
+        info = repair_glued_headers(raw)
+        if not info.count:
+            return None
+        try:
+            doc = self._parse(info.text)
+        except Exception:
+            # The glued headers were not the only problem; do not pretend otherwise.
+            return None
+        self._doc = doc
+        self.pending_repair = info
+        self._snapshot = None
+        self.dirty = True
+        return ConfigRepairedInMemoryError(self.path, error, info)
+
+    def apply_repair(self, *, backups_dir: str | Path | None = None) -> Path | None:
+        """Persist the repaired text, after backing up the damaged original."""
+        if self.pending_repair is None:
+            raise ConfigError("There is no pending repair for this configuration")
+        if self._doc is None:
+            raise ConfigError("The repaired document is not loaded")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Back up the corrupt original under its own name so it stays recoverable
+        # even though it cannot be parsed.
+        original = self.path.read_text(encoding="utf-8", errors="replace")
+        atomic_write_text(
+            self.path.with_name(f"{self.path.name}.corrupt"),
+            original,
+            create_backup=False,
+        )
+        backup = atomic_write_text(
+            self.path,
+            tomlkit.dumps(self._doc),
+            create_backup=True,
+            backups_dir=backups_dir,
+            keep_backups=15,
+        )
+        self.last_backup = backup
+        stat = self.path.stat()
+        self._snapshot = ConfigSnapshot(stat.st_mtime, stat.st_size)
+        self.pending_repair = None
+        self.dirty = False
+        return backup
 
     def reload_if_changed(self) -> bool:
         """Re-read when the file changed on disk. Returns True if reloaded."""
@@ -287,11 +454,11 @@ class FrpcConfig:
     # ------------------------------------------------------------------- save
     def dumps(self) -> str:
         doc = self._ensure_loaded()
-        return tomlkit.dumps(doc)
+        return normalize_toml_text(tomlkit.dumps(doc))
 
     def save(self, *, backups_dir: str | Path | None = None, create_backup: bool = True) -> Path | None:
         doc = self._ensure_loaded()
-        text = tomlkit.dumps(doc)
+        text = normalize_toml_text(tomlkit.dumps(doc))
         destination = self.path
         if str(destination) == "-":
             raise ConfigError("No configuration file selected")
