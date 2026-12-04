@@ -31,7 +31,7 @@ from typing import BinaryIO, Callable, Iterable
 REPO = "fatedier/frp"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
-USER_AGENT = "FRP-Gui/1.4.1 (+https://github.com/ForterStudios/FRP-Gui)"
+USER_AGENT = "FRP-Gui/1.4 (+https://github.com/ForterStudios/FRP-Gui)"
 
 BINARY_NAME = "frpc.exe" if os.name == "nt" else "frpc"
 CHUNK_SIZE = 256 * 1024
